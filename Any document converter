@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+import argparse, sys, re
+from pathlib import Path
+
+DOCX_AVAILABLE = False
+MARKDOWNIFY_AVAILABLE = False
+PDF_AVAILABLE = False
+
+try: from docx import Document; DOCX_AVAILABLE = True
+except ImportError: pass
+try: from markdownify import markdownify; MARKDOWNIFY_AVAILABLE = True
+except ImportError: pass
+try: import PyPDF2; PDF_AVAILABLE = True
+except ImportError: pass
+
+def txt_to_md(text, title=None):
+lines=text.split('\n'); result=[]
+if title: result.append(f"# {title}\n")
+for line in lines:
+line=line.rstrip()
+if line.isupper() and 3 elif line.endswith(':') and len(line) else: result.append(line)
+return '\n'.join(result)
+
+def html_to_md(html):
+if not MARKDOWNIFY_AVAILABLE: print("Error: markdownify not installed", file=sys.stderr); sys.exit(1)
+return markdownify(html, heading_style='ATX', strip=['script','style'])
+
+def md_to_txt(markdown):
+text=markdown
+text=re.sub(r'^#{1,6}\s+','',text,flags=re.MULTILINE)
+text=re.sub(r'\*\*([^*]+)\*\*',r'\1',text)
+text=re.sub(r'\*([^*]+)\*',r'\1',text)
+text=re.sub(r'__([^_]+)__',r'\1',text)
+text=re.sub(r'_([^_]+)_',r'\1',text)
+text=re.sub(r'\[([^\]]+)\]\([^\)]+\)',r'\1',text)
+text=re.sub(r'!\[([^\]]*)\]\([^\)]+\)',r'\1',text)
+text=re.sub(r'```[\s\S]*?```','',text)
+text=re.sub(r'`([^`]+)`',r'\1',text)
+text=re.sub(r'^>\s*','',text,flags=re.MULTILINE)
+text=re.sub(r'^[-*_]{3,}\s*$','',text,flags=re.MULTILINE)
+text=re.sub(r'\n{3,}','\n\n',text)
+return text.strip()
+
+def docx_to_md(path):
+if not DOCX_AVAILABLE: print("Error: python-docx not installed",file=sys.stderr); sys.exit(1)
+doc=Document(path); lines=[]
+for para in doc.paragraphs:
+text=para.text.strip()
+if not text: lines.append(''); continue
+style=para.style.name.lower() if para.style else ''
+if 'heading 1' in style or 'title' in style: lines.append(f"# {text}")
+elif 'heading 2' in style: lines.append(f"## {text}")
+elif 'heading 3' in style: lines.append(f"### {text}")
+elif 'heading' in style: lines.append(f"#### {text}")
+else:
+ft=[]; [ft.append(f"***{r.text}***" if r.bold and r.italic else f"**{r.text}**" if r.bold else f"*{r.text}*" if r.italic else r.text) for r in para.runs]
+lines.append(''.join(ft))
+return '\n\n'.join(lines)
+
+def docx_to_txt(path):
+if not DOCX_AVAILABLE: print("Error: python-docx not installed",file=sys.stderr); sys.exit(1)
+doc=Document(path); return '\n\n'.join(p.text for p in doc.paragraphs if p.text.strip())
+
+def md_to_docx(md, out):
+if not DOCX_AVAILABLE: print("Error: python-docx not installed",file=sys.stderr); sys.exit(1)
+doc=Document(); lines=md.split('\n'); i=0
+while i line=lines[i]
+m=re.match(r'^(#{1,6})\s+(.+)$',line)
+if m: doc.add_heading(m.group(2),level=min(len(m.group(1)),9)); i+=1; continue
+if line.startswith('```'):
+code=[]; i+=1
+while i if code: doc.add_paragraph('\n'.join(code)).style='Quote'
+i+=1; continue
+if line.strip(): line=re.sub(r'\*\*([^*]+)\*\*',r'\1',line); line=re.sub(r'\*([^*]+)\*',r'\1',line); line=re.sub(r'\[([^\]]+)\]\([^\)]+\)',r'\1',line); doc.add_paragraph(line)
+i+=1
+doc.save(out)
+
+def pdf_to_txt(path):
+if not PDF_AVAILABLE: print("Error: PyPDF2 not installed",file=sys.stderr); sys.exit(1)
+t=[]; f=open(path,'rb'); r=PyPDF2.PdfReader(f)
+[t.append(p.extract_text() or '') for p in r.pages]; f.close()
+return '\n\n'.join(t).strip()
+
+def pdf_to_md(path): return txt_to_md(pdf_to_txt(path),Path(path).stem)
+
+def get_format(path):
+ext=Path(path).suffix.lower()
+return {'.txt':'txt','.md':'md','.markdown':'md','.html':'html','.htm':'html','.docx':'docx','.pdf':'pdf'}.get(ext,'txt')
+
+def convert(path,to):
+f=get_format(path)
+if f==to: return open(path,'r',encoding='utf-8').read(),f'.{to}'
+if f=='txt' and to=='md': return txt_to_md(open(path,'r',encoding='utf-8').read(),Path(path).stem),'.md'
+if f=='md' and to=='txt': return md_to_txt(open(path,'r',encoding='utf-8').read()),'.txt'
+if f=='html' and to=='md': return html_to_md(open(path,'r',encoding='utf-8').read()),'.md'
+if f=='html' and to=='txt': return md_to_txt(html_to_md(open(path,'r',encoding='utf-8').read())),'.txt'
+if f=='docx' and to=='md': return docx_to_md(path),'.md'
+if f=='docx' and to=='txt': return docx_to_txt(path),'.txt'
+if f=='md' and to=='docx': return None,'.docx'
+if f=='pdf' and to=='txt': return pdf_to_txt(path),'.txt'
+if f=='pdf' and to=='md': return pdf_to_md(path),'.md'
+raise ValueError(f"Conversion from {f} to {to} not supported")
+
+def main():
+p=argparse.ArgumentParser(description='Convert formats for NotebookLM (supports PDFs)',formatter_class=argparse.RawDescriptionHelpFormatter)
+p.add_argument('input_files',nargs='+'); p.add_argument('--to',required=True,choices=['txt','md','html','docx'])
+p.add_argument('-o','--output'); p.add_argument('--batch',action='store_true')
+a=p.parse_args()
+try:
+if a.batch or len(a.input_files)>1:
+od=Path(a.output) if a.output else Path('converted'); od.mkdir(parents=True,exist_ok=True)
+for f in a.input_files:
+ip=Path(f)
+if not ip.exists(): print(f"Warning: {f} not found, skipping",file=sys.stderr); continue
+c,ext=convert(f,a.to); of=od/f"{ip.stem}{ext}"
+if a.to=='docx' and c is None: md_to_docx(open(f,'r',encoding='utf-8').read(),str(of))
+else: open(of,'w',encoding='utf-8').write(c)
+print(f"Converted: {f} -> {of}")
+else:
+f=a.input_files[0]; c,ext=convert(f,a.to); of=a.output if a.output else Path(f).stem+ext
+if a.to=='docx' and c is None: md_to_docx(open(f,'r',encoding='utf-8').read(),of)
+else: open(of,'w',encoding='utf-8').write(c)
+print(f"Saved to {of}")
+except Exception as e: print(f"Error: {e}",file=sys.stderr); sys.exit(1)
+
+if __name__=='__main__': main()
